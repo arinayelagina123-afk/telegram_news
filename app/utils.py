@@ -7,9 +7,10 @@ from urllib.parse import urlsplit, urlunsplit
 from redis.asyncio import Redis
 import re
 from app.core.config import settings
-from app.models.models import SourceType
-
-
+from app.models.models import SourceType,Keyword,NewsItem
+from langdetect import DetectorFactory
+from langdetect import DetectorFactory, LangDetectException, detect
+from app.core.config import settings
 LOG_FORMAT = '%(asctime)s | %(levelname)-8s | %(name)s | %(message)s'
 DATE_FORMAT = '%Y-%m-%d %H:%M:%S'
 
@@ -23,6 +24,68 @@ if redis.call('GET', KEYS[1]) == ARGV[1] then
 end
 return 0
 '''
+DetectorFactory.seed = 0
+MIN_LANG_TEXT=20
+
+
+def filter_raw_text(raw_text: str | None,
+                    keywords: list[Keyword] | list[str]) -> list[str]:
+    """Возвращает ключевые слова, которые встречаются в тексте."""
+    if not raw_text:
+        return []
+
+    text = raw_text.casefold()
+    result: list[str] = []
+    for keyword in keywords:
+        word = keyword.word if isinstance(keyword, Keyword) else keyword
+        word = word.strip()
+        if word and word.casefold() in text:
+            result.append(word)
+    return result
+
+
+def _language(item) -> str | None:
+    text = ' '.join(part for part in (item.title, item.summary, item.raw_text) if part)
+    letters_and_digits = sum(char.isalnum() for char in text)
+    if letters_and_digits < MIN_LANG_TEXT:
+        return None
+    try:
+        return detect(text).lower()
+    except LangDetectException:
+        return None
+
+
+def filter_news(items,
+                *,
+                languages: list[str] | None = None,
+                sources: list[str] | None = None,
+                keywords: list[Keyword] | list[str] | None = None):
+    """Оставляет новости нужных языков, источников и ключевых слов."""
+    languages = settings.filter_languages_list if languages is None else languages
+    sources = settings.filter_sources_list if sources is None else sources
+
+    allowed_languages = {lang.strip().lower() for lang in languages if lang.strip()}
+    allowed_sources = {name.strip().casefold() for name in sources if name.strip()}
+
+    result = []
+    for item in items:
+        if allowed_sources and item.source.casefold() not in allowed_sources:
+            continue
+        if allowed_languages and _language(item) not in allowed_languages:
+            continue
+        if keywords:
+            text = ' '.join(part for part in (item.title, item.summary, item.raw_text) if part)
+            if not filter_raw_text(text, keywords):
+                continue
+        result.append(item)
+    return result
+
+
+def exists_new(raw_text: str | None, news: list[NewsItem]) -> bool:
+    if not raw_text:
+        return False
+    normalized = raw_text.strip().casefold()
+    return any((new.raw_text or '').strip().casefold() == normalized for new in news)
 
 
 def _sha256(value: str) -> str:

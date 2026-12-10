@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from app.utils import setup_logging
 from app.routers.keywords import router as keywords_router
 from app.routers.sources import router as sources_router
+from app.routers.extra import router as extra_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -39,5 +40,9 @@ app.include_router(
     sources_router,
     prefix="/api/v1",
     tags=["sources"],
+)
+app.include_router(
+    extra_router,
+    prefix="/api/v1",
 )
 

@@ -1,7 +1,7 @@
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 from app.models.models import PostStatus, SourceType
 from app.utils import normalize_source_url
-
+from typing import Any
 class SourceBase(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True)
 
@@ -105,3 +105,19 @@ class KeywordRead(BaseModel):
 
     id: int
     word: str
+#tasks
+class TaskStarted(BaseModel):
+    task_id: str
+
+
+class TaskStatus(BaseModel):
+    task_id: str
+    state: str
+    result: Any = None
+    error: str | None = None
+
+
+class FilterSettings(BaseModel):
+    keywords: list[str]
+    languages: list[str]
+    sources: list[str]
