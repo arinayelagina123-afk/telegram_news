@@ -2,7 +2,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, Mock, patch
 
-from app import tasks
+from app.tasks_selery import tasks
 from app.api.schemas import FetchResult, NewsItemCreate
 from app.models import Source, SourceType
 from app.news_parser.sites import SiteParseException

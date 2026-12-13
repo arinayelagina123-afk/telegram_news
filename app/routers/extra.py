@@ -8,8 +8,11 @@ from app.models.models import Keyword,TaskStatus,TaskStarted,FilterSettings
 import logging
 from app.routers.errors import _commit_or_409
 from app.schemas.schemas import KeywordCreate, KeywordRead
-from app.repositories.repositories import _get_keyword
+from app.repositories.keywords import _get_keyword
 from app.core.config import settings
+from app.telegram.publisher import publish_post
+from app.services.post_generator import generate_post
+from telethon.errors import RPCError
 logger = logging.getLogger(__name__)
 router = APIRouter()
 SessionDep = Annotated[AsyncSession, Depends(get_session)] 
@@ -19,7 +22,7 @@ SessionDep = Annotated[AsyncSession, Depends(get_session)]
              status_code=status.HTTP_202_ACCEPTED, tags=["pipeline"])
 async def pipeline_run():
     """Ставит Celery-задачу в очередь и возвращает её task_id."""
-    from app.tasks import run_pipeline_task
+    from app.tasks_selery.celery import run_pipeline_task
 
     async_result = run_pipeline_task.apply_async()
     return TaskStarted(task_id=async_result.id)
@@ -55,3 +58,13 @@ async def get_filters(session: SessionDep):
         languages=settings.filter_languages_list,
         sources=settings.filter_sources_list,
     )
+    
+#TODO /generate - генерирует пост
+@router.get("/generate")
+async def generate_post(session: SessionDep):
+    try:
+        id_post=await publish_post(generate_post(session=session))
+        return id_post
+    except RPCError:
+        raise HTTPException(500,detail='Не удалось опубликовать пост')
+        

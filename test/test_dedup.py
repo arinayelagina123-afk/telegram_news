@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, Mock
 from redis.exceptions import RedisError
 
 from app.api.schemas import NewsItemCreate
-from app.tasks import save_news
+from app.tasks_selery.tasks import save_news
 from app.utils import claim_news, forget_news, news_id, normalize_url
 
 

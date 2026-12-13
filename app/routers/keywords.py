@@ -46,8 +46,3 @@ async def delete_keyword(keyword_id: int, session: SessionDep):
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-#/pipiline-run - POST
-
-#/tasks/{task_id} -GET
-
-#/filters - get
