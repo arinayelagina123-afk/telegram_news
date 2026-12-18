@@ -2,32 +2,42 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any, TypeVar
-
-from celery import group
+from celery import chain, chord, group
 from redis.asyncio import Redis
 from redis.exceptions import ConnectionError as RedisConnectionError, RedisError
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.telegram.publisher import publish_post
-from app.services.post_generator import generate_post
 from app.schemas.news import FetchResult, NewsItemCreate
-from app.models.models import Keyword, NewsItem, Source, SourceType
+from app.models.models import Keyword, NewsItem, Source
+from app.domain.enums import PostStatus, SourceType
 from app.db.database import SessionLocal, engine
 from app.news_parser.sites import SiteParseException, parse_site
 from app.news_parser.telegram import parse_channel, parse_channels
 from app.telegram.bot import TelegramNotConfigured
-from app.utils import claim_news, forget_news, make_redis
+from app.infrastructure.redis_claims import make_redis
 from celery_worker import celery_app
-from app.utils import filter_news
+from app.domain.news import filter_news
 from app.services.news_aggregation import collect_sites, collect_channels, collect_source
+from app.services.post_generator import select_news, generate_posts
+from app.ai.generator import generate_post
+from app.ai.openai_client import AIError
+from app.telegram.publisher import publish_posts
+from app.telegram.publisher import publish_posts
+from app.exceptions.exceptions import PublishFloodWait
 
 logger = logging.getLogger(__name__)
 T = TypeVar('T')
 TELEGRAM_TASK = 'collect_telegram'
 TELEGRAM_QUEUE = 'collect_telegram'
 RETRY_ON = (OSError, OperationalError, InterfaceError, RedisConnectionError)
+COOLDOWN_KEY='publish:cooldown'
+SENT_KEY='published:post:{}'
+SENT_TTL = 30 * 86400
+
+# Не меньше task_time_limit: блокировка не должна истечь, пока пост генерируется.
+GENERATE_CLAIM_TTL = 700
 
 
 def run_async(coro: Coroutine[Any, Any, T]) -> T:
@@ -95,15 +105,66 @@ def enqueue_source(source: Source):
     return collect_source_task.apply_async(args=[source.id], queue=queue)
 
 
-@celery_app.task(name='run-pipeline')
-def run_pipeline_task() -> None:
-    """Запускается по расписанию beat: сайты и Telegram собираются параллельно в своих очередях."""
-    group(collect_sites_task.s(), collect_channels_task.s()).apply_async()
-    
-#TODO создать @celery_app_task() generate_post_task() - собирает новости, генерирует пост и сохраняет в БД
-@celery_app.task(name='generate_post')
-async def generate_post_celery(session:AsyncSession):
-    id_post=await publish_post(generate_post(session=session))
-    return id_post
+@celery_app.task(name='enqueue-collected-news')
+def enqueue_collected_news(collection_results: list[list[dict]]) -> dict:
+    """Queue generation/publication for IDs newly inserted by collection."""
+    news_ids = sorted({
+        news_id
+        for source_results in collection_results
+        for source_result in source_results
+        for news_id in source_result.get('news_ids', [])
+    })
+    if news_ids:
+        signatures = [generate_post_task.s(news_id) for news_id in news_ids]
+        chord(signatures, publish_posts_task.s()).apply_async()
+    return {'queued': len(news_ids), 'news_ids': news_ids}
 
-            
+
+@celery_app.task(name='filter_news', **RETRY_OPTIONS)
+def filter_news_task(collected: list[dict]) -> list[str]:
+    names = [result['source'] for result in collected]
+
+    async def job(session: AsyncSession, redis: Redis) -> list[str]:
+        return await select_news(session, names)
+
+    return run_async(_with_resources(job))
+
+
+@celery_app.task(name='generate_post', **RETRY_OPTIONS)
+def generate_post_task(news_ids: str | list[str] | None = None) -> dict:
+    """Generate post(s) without publishing."""
+    async def job(session: AsyncSession, redis: Redis) -> dict:
+        if isinstance(news_ids, list):
+            ids = news_ids
+        elif isinstance(news_ids, str):
+            ids = [news_ids]
+        else:
+            from app.repositories.news import _get_new
+            news = await _get_new(session, None)
+            ids = [news.id] if news else []
+        post_ids = await generate_posts(session, redis, ids)
+        return {'post_ids': post_ids}
+
+    return run_async(_with_resources(job))
+
+
+@celery_app.task(
+    name='publish_posts',
+    bind=True,
+    autoretry_for=RETRY_ON,
+    retry_backoff=True,
+    max_retries=5,
+)
+def publish_posts_task(self, callback_result=None, post_ids: list[int] | None = None, force: bool = False) -> list[int]:
+    try:
+        return run_async(publish_posts(post_ids=post_ids, force=force))
+    except PublishFloodWait as exc:
+        raise self.retry(exc=exc, countdown=exc.seconds + 5)
+
+
+@celery_app.task(name='run-pipeline')
+def run_pipeline_task() -> str:
+    """Collect sites and Telegram channels, then generate and publish new items."""
+    collection_tasks = group(collect_sites_task.s(), collect_channels_task.s())
+    result = chord(collection_tasks, enqueue_collected_news.s()).apply_async()
+    return result.id

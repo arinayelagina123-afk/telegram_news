@@ -1,17 +1,28 @@
-from fastapi import APIRouter, Depends, HTTPException, Response,status
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from app.db.database import get_session
-from app.models.models import Source, SourceType
+from app.models.models import Source
+from app.domain.enums import SourceType
 import logging
-from app.repositories.repositories import SessionDep, _get_source
+from app.repositories.sources import _get_source
 from app.routers.errors import _commit_or_409
 from app.routers.errors import _commit_or_409
-from app.schemas.schemas import SourceCreate,SourceRead,SourceUpdate
-from app.utils import normalize_source_url
+from app.schemas.sources import SourceCreate, SourceRead, SourceUpdate
+from app.domain.sources import normalize_source_url
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+SessionDep = Annotated[AsyncSession, Depends(get_session)]
+
+
+async def _require_source(session: AsyncSession, source_id: int) -> Source:
+    source = await _get_source(session, source_id)
+    if source is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Источник не найден")
+    return source
 
 @router.get("/sources/",response_model=list[SourceRead],tags=["sources"],                 )
 async def list_sources(session: SessionDep,type: SourceType | None = None,enabled: bool | None = None,):
@@ -34,12 +45,12 @@ async def create_source(data: SourceCreate, session: SessionDep):
 
 @router.get("/sources/{source_id}", response_model=SourceRead, tags=["sources"])
 async def get_source(source_id: int, session: SessionDep):
-    return await _get_source(session, source_id)
+    return await _require_source(session, source_id)
 
 
 @router.patch("/sources/{source_id}", response_model=SourceRead, tags=["sources"])
 async def update_source(source_id: int, data: SourceUpdate, session: SessionDep):
-    source = await _get_source(session, source_id)
+    source = await _require_source(session, source_id)
     changes = data.model_dump(exclude_unset=True,exclude_none=True,)
     for field, value in changes.items():
         setattr(source, field, value)
@@ -56,7 +67,7 @@ async def update_source(source_id: int, data: SourceUpdate, session: SessionDep)
 
 @router.delete("/sources/{source_id}",status_code=status.HTTP_204_NO_CONTENT,tags=["sources"],)
 async def delete_source(source_id: int, session: SessionDep):
-    source = await _get_source(session, source_id)
+    source = await _require_source(session, source_id)
     await session.delete(source)
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

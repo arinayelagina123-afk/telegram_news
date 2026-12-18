@@ -11,10 +11,10 @@ from bs4 import BeautifulSoup
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from app.schemas.schemas import NewsItemCreate
+from app.schemas.news import NewsItemCreate
 from app.core.config import settings
 from app.models.models import Source
-from app.utils import news_id
+from app.domain.news import news_id
 
 
 logger = logging.getLogger(__name__)

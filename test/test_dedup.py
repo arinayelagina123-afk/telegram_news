@@ -1,12 +1,14 @@
 import unittest
 from datetime import datetime, timezone
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from redis.exceptions import RedisError
 
-from app.api.schemas import NewsItemCreate
-from app.tasks_selery.tasks import save_news
-from app.utils import claim_news, forget_news, news_id, normalize_url
+from app.core.config import settings
+from app.schemas.news import NewsItemCreate
+from app.repositories.news import save_news, save_news_with_ids
+from app.domain.news import content_hash, news_id, normalize_content, normalize_url, title_hash
+from app.infrastructure.redis_claims import claim_news, forget_news
 
 
 class FakeRedis:
@@ -63,13 +65,20 @@ class NewsIdentityTests(unittest.TestCase):
         self.assertEqual(first, news_id('site', 'https://other.test/rss', url='https://example.test/a'))
         self.assertEqual(news_id('tg', 'https://t.me/channel', external_id=42), 'tg:channel:42')
 
+    def test_title_and_content_hashes_ignore_case_and_punctuation(self):
+        self.assertEqual(normalize_content('  AI, News!  '), 'ai news')
+        self.assertEqual(title_hash('AI: News!'), title_hash(' ai news '))
+        self.assertEqual(content_hash(None, 'Breaking\nNews!'),
+                         content_hash(None, 'breaking news'))
+
 
 class RedisClaimTests(unittest.IsolatedAsyncioTestCase):
     async def test_claim_is_exclusive_and_release_checks_token(self):
         redis = FakeRedis()
-        token = await claim_news(redis, 'site:one')
+        with patch.object(settings, 'dedup_ttl_days', 3):
+            token = await claim_news(redis, 'site:one')
         self.assertIsNotNone(token)
-        self.assertEqual(redis.last_ttl, 300)
+        self.assertEqual(redis.last_ttl, 3 * 24 * 60 * 60)
         self.assertIsNone(await claim_news(redis, 'site:one'))
         self.assertFalse(await forget_news(redis, 'site:one', 'someone-else'))
         redis.values['news:claim:site:one'] = 'new-owner'
@@ -87,7 +96,17 @@ class RedisClaimTests(unittest.IsolatedAsyncioTestCase):
         session.commit.assert_awaited_once()
         self.assertEqual(redis.values, {})
         statement = session.scalars.await_args.args[0]
-        self.assertIn('ON CONFLICT (id) DO NOTHING', str(statement))
+        self.assertIn('ON CONFLICT DO NOTHING', str(statement))
+
+    async def test_save_returns_inserted_ids_and_persists_content_hashes(self):
+        session = db_session(['site:one'])
+
+        inserted_ids = await save_news_with_ids(session, None, [item('site:one')])
+
+        self.assertEqual(inserted_ids, ['site:one'])
+        statement = session.scalars.await_args.args[0]
+        self.assertIn('title_hash', str(statement))
+        self.assertIn('content_hash', str(statement))
 
     async def test_save_skips_items_claimed_by_another_worker(self):
         redis = FakeRedis()

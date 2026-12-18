@@ -106,4 +106,5 @@ async def complete(system: str, user: str) -> AICompletion:
             logger.warning('OpenAI попытка № %s: %r', attempt, last_error)
             await asyncio.sleep(delay)
     finally:
-        await client.close()
+        if client:
+            await client.close()

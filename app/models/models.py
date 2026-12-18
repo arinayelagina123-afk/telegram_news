@@ -1,7 +1,7 @@
-import enum
 from datetime import datetime
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, MetaData, String, Text
+from sqlalchemy import BigInteger, Boolean, DateTime, Enum, ForeignKey, MetaData, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from app.domain.enums import PostStatus, SourceType
 
 
 
@@ -19,18 +19,6 @@ class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
 
 
-class SourceType(str, enum.Enum):
-    site = 'site'
-    tg = 'tg'
-
-
-class PostStatus(str, enum.Enum):
-    new = 'new'
-    generated = 'generated'
-    published = 'published'
-    failed = 'failed'
-
-
 class Source(Base):
     __tablename__ = 'sources'
 
@@ -43,8 +31,14 @@ class Source(Base):
 
 class NewsItem(Base):
     __tablename__ = 'news_items'
+    __table_args__ = (
+        UniqueConstraint('title_hash', name='uq_news_items_title_hash'),
+        UniqueConstraint('content_hash', name='uq_news_items_content_hash'),
+    )
 
     id: Mapped[str] = mapped_column(primary_key=True)
+    title_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     title: Mapped[str] = mapped_column(String(1024))
     url: Mapped[str | None] = mapped_column(String(1024))
     summary: Mapped[str] = mapped_column(Text)
@@ -66,7 +60,10 @@ class Post(Base):
     news_id: Mapped[str] = mapped_column(
         ForeignKey('news_items.id', ondelete='CASCADE'),
         index=True,
+        unique=True,
     )
+    content: Mapped[str] = mapped_column(Text, default="")
+    telegram_message_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, index=True)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[PostStatus] = mapped_column(
         Enum(PostStatus, name='post_status'),
@@ -75,6 +72,7 @@ class Post(Base):
     )
 
     news: Mapped['NewsItem'] = relationship(back_populates='posts')
+    generated_text: Mapped[str | None] = mapped_column(Text)
 
 
 class Keyword(Base):

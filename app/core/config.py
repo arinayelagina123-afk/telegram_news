@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     tg_api_id: int | None = None
     tg_api_hash: str = ""
     tg_session: str = ""
+    tg_bot_token: str = ""
     tg_channel: str = ""
 
     log_level: str = 'INFO'
@@ -42,6 +43,8 @@ class Settings(BaseSettings):
     filter_sources: str = ""
     collect_interval_minutes: int = 30
 
+    publish_min_interval: int = 10
+    publish_barch_size: int = 3
 
 
     @property

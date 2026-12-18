@@ -2,9 +2,10 @@ import unittest
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, Mock, patch
 
-from app.tasks_selery import tasks
-from app.api.schemas import FetchResult, NewsItemCreate
-from app.models import Source, SourceType
+from app.services import news_aggregation as tasks
+from app.celery_tasks import celery as celery_tasks
+from app.schemas.news import FetchResult, NewsItemCreate
+from app.models.models import Source, SourceType
 from app.news_parser.sites import SiteParseException
 from app.telegram.bot import TelegramNotConfigured
 
@@ -44,10 +45,14 @@ class FilterNewsTests(unittest.TestCase):
 class CollectTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.session = AsyncMock()
-        patcher = patch.object(tasks, 'save_news', AsyncMock(side_effect=lambda s, r, items: len(items)))
+        patcher = patch.object(
+            tasks,
+            'save_news_with_ids',
+            AsyncMock(side_effect=lambda s, r, items: [item.id for item in items]),
+        )
         self.save_news = patcher.start()
         self.addCleanup(patcher.stop)
-        patcher = patch.object(tasks, 'filter_news', side_effect=lambda items: items)
+        patcher = patch.object(tasks, 'filter_news', side_effect=lambda items, **kwargs: items)
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -62,7 +67,7 @@ class CollectTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(tasks, '_enabled_sources', AsyncMock(return_value=sources)), \
                 patch.object(tasks, 'parse_site', side_effect=parse):
             results = await tasks.collect_sites(self.session, None)
-        self.assertEqual(results, [FetchResult(source='S2', found=1, saved=1)])
+        self.assertEqual(results, [FetchResult(source='S2', found=1, saved=1, news_ids=['a'])])
 
     async def test_collect_channels_saves_each_channel(self):
         sources = [source(1, SourceType.tg), source(2, SourceType.tg)]
@@ -82,7 +87,42 @@ class CollectTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(tasks, 'parse_channel', AsyncMock(return_value=[item('a', RU)])) as parse:
             result = await tasks.collect_source(self.session, None, source(7, SourceType.tg))
         parse.assert_awaited_once()
-        self.assertEqual(result, FetchResult(source='S7', found=1, saved=1))
+        self.assertEqual(result, FetchResult(source='S7', found=1, saved=1, news_ids=['a']))
+
+
+class PipelineDispatchTests(unittest.TestCase):
+    def test_new_ids_from_collection_are_queued_once(self):
+        signatures = ['one-signature', 'three-signature', 'two-signature']
+        with patch.object(celery_tasks.generate_post_task, 's', side_effect=lambda item_id: f'{item_id}-signature') as signature, \
+                patch.object(celery_tasks, 'chord') as chord_builder:
+            result = celery_tasks.enqueue_collected_news.run([
+                [{'news_ids': ['one', 'two']}, {'news_ids': ['two']}],
+                [{'news_ids': ['three']}],
+            ])
+
+        self.assertEqual(result, {'queued': 3, 'news_ids': ['one', 'three', 'two']})
+        self.assertEqual(signature.call_count, 3)
+        chord_builder.assert_called_once()
+        chord_builder.return_value.apply_async.assert_called_once_with()
+
+    def test_empty_collection_does_not_queue_generation(self):
+        with patch.object(celery_tasks, 'group') as task_group:
+            result = celery_tasks.enqueue_collected_news.run([[], []])
+
+        self.assertEqual(result, {'queued': 0, 'news_ids': []})
+        task_group.assert_not_called()
+
+    def test_pipeline_chords_collectors_before_dispatch(self):
+        header = Mock(name='collection-header')
+        async_result = Mock(id='chord-result-id')
+        chord_factory = Mock(return_value=Mock(apply_async=Mock(return_value=async_result)))
+
+        with patch.object(celery_tasks, 'group', return_value=header), \
+                patch.object(celery_tasks, 'chord', chord_factory):
+            result_id = celery_tasks.run_pipeline_task.run()
+
+        self.assertEqual(result_id, 'chord-result-id')
+        chord_factory.assert_called_once_with(header, celery_tasks.enqueue_collected_news.s())
 
 
 class RunAsyncTests(unittest.TestCase):
@@ -90,17 +130,17 @@ class RunAsyncTests(unittest.TestCase):
         async def job():
             return 42
 
-        with patch.object(tasks, 'engine', Mock(dispose=AsyncMock())) as engine:
-            self.assertEqual(tasks.run_async(job()), 42)
+        with patch.object(celery_tasks, 'engine', Mock(dispose=AsyncMock())) as engine:
+            self.assertEqual(celery_tasks.run_async(job()), 42)
         engine.dispose.assert_awaited_once()
 
     def test_disposes_engine_on_error(self):
         async def job():
             raise RuntimeError('boom')
 
-        with patch.object(tasks, 'engine', Mock(dispose=AsyncMock())) as engine:
+        with patch.object(celery_tasks, 'engine', Mock(dispose=AsyncMock())) as engine:
             with self.assertRaises(RuntimeError):
-                tasks.run_async(job())
+                celery_tasks.run_async(job())
         engine.dispose.assert_awaited_once()
 
 

@@ -1,14 +1,6 @@
-from typing import Annotated  # Annotated[тип, метаданные] — так FastAPI описывает зависимости
-from fastapi import Depends, HTTPException, status  # status — константы HTTP-кодов
-from sqlalchemy.ext.asyncio import AsyncSession  # тип сессии для аннотаций
-from app.models import Source,get_session
-from app.routers.errors import _commit_or_409
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.models import Source
 
-SessionDep = Annotated[AsyncSession, Depends(get_session)]
-
-async def _get_source(session: AsyncSession, source_id: int) -> Source:
-    source = await session.get(Source, source_id)  # поиск по первичному ключу; None, если нет
-    if source is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Источник не найден")  # HTTPException прерывает обработку запроса
-    return source
+async def _get_source(session: AsyncSession, source_id: int) -> Source | None:
+    return await session.get(Source, source_id)

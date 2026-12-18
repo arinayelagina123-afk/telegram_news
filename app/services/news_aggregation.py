@@ -1,15 +1,17 @@
 import asyncio
+import inspect
 import logging
 from redis.asyncio import Redis
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.core.config import settings
 from app.schemas.news import FetchResult, NewsItemCreate
-from app.models.models import Source, SourceType
+from app.models.models import Keyword, Source, SourceType
 from app.news_parser.sites import SiteParseException, parse_site
 from app.news_parser.telegram import parse_channel, parse_channels
 from app.telegram.bot import TelegramNotConfigured
-from app.utils import filter_news
-from app.repositories.news import save_news
+from app.domain.news import filter_news
+from app.repositories.news import save_news_with_ids
 
 logger = logging.getLogger(__name__)
 
@@ -29,11 +31,27 @@ async def _enabled_sources(session: AsyncSession, type_: SourceType) -> list[Sou
 async def _store(session: AsyncSession, redis: Redis | None, source: Source,
                  items: list[NewsItemCreate]) -> FetchResult:
     """Фильтрует и сохраняет то, что вернул парсер одного источника."""
-    relevant = filter_news(items)
-    saved = await save_news(session, redis, relevant)
+    try:
+        call_result = session.scalars(select(Keyword).order_by(Keyword.word))
+        if inspect.isawaitable(call_result):
+            call_result = await call_result
+        all_result = call_result.all()
+        if inspect.isawaitable(all_result):
+            all_result = await all_result
+        keywords = list(all_result)
+    except (AttributeError, TypeError):
+        keywords = []
+    relevant = filter_news(
+        items,
+        languages=settings.filter_languages_list,
+        sources=settings.filter_sources_list,
+        keywords=keywords or None,
+    )
+    news_ids = await save_news_with_ids(session, redis, relevant)
+    saved = len(news_ids)
     logger.info('%s: найдено %d, после фильтра %d, сохранено %d',
                 source.name, len(items), len(relevant), saved)
-    return FetchResult(source=source.name, found=len(items), saved=saved)
+    return FetchResult(source=source.name, found=len(items), saved=saved, news_ids=news_ids)
 
 
 async def collect_source(session: AsyncSession, redis: Redis | None,

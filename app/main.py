@@ -1,12 +1,12 @@
 from contextlib import asynccontextmanager
-from venv import logger
-
 from fastapi import FastAPI
-
-from app.utils import setup_logging
 from app.routers.keywords import router as keywords_router
 from app.routers.sources import router as sources_router
 from app.routers.extra import router as extra_router
+from app.core.logging import setup_logging
+import logging
+logger = logging.getLogger(__name__)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -29,7 +29,7 @@ app = FastAPI(
 
 @app.get("/")
 def read_root():
-    return {"Hello": "World"}
+    return {"status": "ok"}
 
 app.include_router(
     keywords_router,

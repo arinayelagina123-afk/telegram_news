@@ -1,34 +1,18 @@
-import asyncio
 import logging
-from typing import Any, TypeVar
-from celery import group
 from redis.asyncio import Redis
 from redis.exceptions import ConnectionError as RedisConnectionError, RedisError
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.exc import InterfaceError, OperationalError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.schemas.news import FetchResult, NewsItemCreate
-from app.models.models import Keyword, NewsItem, Source, SourceType
-from app.db.database import SessionLocal, engine
-from app.news_parser.sites import SiteParseException, parse_site
-from app.news_parser.telegram import parse_channel, parse_channels
-from app.telegram.bot import TelegramNotConfigured
-from app.utils import claim_news, forget_news, make_redis
-from celery_worker import celery_app
-from app.utils import filter_news
+from sqlalchemy.orm import selectinload
+from app.schemas.news import NewsItemCreate
+from app.models.models import NewsItem, Post
+from app.domain.enums import PostStatus
+from app.infrastructure.redis_claims import claim_news, forget_news
+from app.domain.news import content_hash, title_hash
 
 logger = logging.getLogger(__name__)
-
-T = TypeVar('T')
-
-TELEGRAM_TASK = 'collect_telegram'
-TELEGRAM_QUEUE = 'collect_telegram'
-SITE_CONCURRENCY = 5
-
-# Временные сбои сети, БД и брокера — Celery повторит задачу с паузой.
-RETRY_ON = (OSError, OperationalError, InterfaceError, RedisConnectionError)
-
 
 async def _claim_all(redis: Redis | None,
                      items: list[NewsItemCreate]) -> tuple[list[NewsItemCreate], dict[str, str]]:
@@ -58,21 +42,25 @@ async def _release_all(redis: Redis | None, claims: dict[str, str]) -> None:
             logger.warning('Не удалось снять блокировку новости %s: %s', item_id, exc)
 
 
-async def save_news(session: AsyncSession, redis: Redis | None,
-                    items: list[NewsItemCreate]) -> int:
-    """Сохраняет новые записи; первичный ключ PostgreSQL решает вопрос дублей.
-
-    Возвращает число реально вставленных записей.
-    """
+async def save_news_with_ids(session: AsyncSession, redis: Redis | None,
+                             items: list[NewsItemCreate]) -> list[str]:
+    """Persist unique items and return IDs that were actually inserted."""
     unique = list({item.id: item for item in items}.values())
     fresh, claims = await _claim_all(redis, unique)
     try:
         if not fresh:
-            return 0
+            return []
         stmt = (
             pg_insert(NewsItem)
-            .values([item.model_dump() for item in fresh])
-            .on_conflict_do_nothing(index_elements=[NewsItem.id])
+            .values([
+                {
+                    **item.model_dump(),
+                    'title_hash': title_hash(item.title),
+                    'content_hash': content_hash(item.raw_text, item.summary),
+                }
+                for item in fresh
+            ])
+            .on_conflict_do_nothing()
             .returning(NewsItem.id)
         )
         try:
@@ -81,12 +69,76 @@ async def save_news(session: AsyncSession, redis: Redis | None,
         except BaseException:
             await session.rollback()
             raise
-        return len(inserted)
+        return list(inserted)
     finally:
         # После коммита дубли отсекает PostgreSQL, держать блокировки до TTL незачем.
         await _release_all(redis, claims)
+
+
+async def save_news(session: AsyncSession, redis: Redis | None,
+                    items: list[NewsItemCreate]) -> int:
+    """Save news and return the number of inserted records."""
+    return len(await save_news_with_ids(session, redis, items))
         
         
-async def _get_new(session: AsyncSession) -> NewsItem | None:
-    stmt = select(NewsItem).order_by(NewsItem.created_at.desc()).limit(1)
+async def _get_new(session: AsyncSession, news_id: str | None = None) -> NewsItem | None:
+    if news_id:
+        existing_post = await session.scalar(
+            select(Post).where(Post.news_id == news_id).limit(1)
+        )
+        if existing_post is not None:
+            return None
+        return await session.get(NewsItem, news_id)
+
+    stmt = (
+        select(NewsItem)
+        .where(~NewsItem.posts.any())
+        .order_by(NewsItem.published_at.desc())
+        .limit(1)
+    )
     return await session.scalar(stmt)
+
+
+async def get_post_by_news_id(session: AsyncSession, news_id: str) -> Post | None:
+    return await session.scalar(select(Post).where(Post.news_id == news_id).limit(1))
+
+
+async def list_posts(session: AsyncSession, *, limit: int = 50,
+                     offset: int = 0) -> list[Post]:
+    stmt = (
+        select(Post)
+        .options(selectinload(Post.news))
+        .order_by(Post.id.desc())
+        .offset(offset)
+        .limit(limit)
+    )
+    return list((await session.scalars(stmt)).all())
+
+
+async def save_post(session: AsyncSession, news_id: str, content: str,
+                    status: PostStatus = PostStatus.generated,
+                    published_at=None,
+                    telegram_message_id: int | None = None) -> Post:
+    post = Post(
+        news_id=news_id,
+        content=content,
+        status=status,
+        published_at=published_at,
+        telegram_message_id=telegram_message_id,
+        generated_text=content,
+    )
+    existing = await get_post_by_news_id(session, news_id)
+    if existing is not None:
+        return existing
+
+    session.add(post)
+    try:
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        existing = await get_post_by_news_id(session, news_id)
+        if existing is None:
+            raise
+        return existing
+    await session.refresh(post)
+    return post

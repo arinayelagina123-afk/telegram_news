@@ -1,6 +1,6 @@
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
-from app.models.models import PostStatus, SourceType
-from app.utils import normalize_source_url
+from app.domain.enums import PostStatus, SourceType
+from app.domain.sources import normalize_source_url
 from typing import Any
 
 
@@ -31,3 +31,4 @@ class FetchResult(BaseModel):
     source: str
     found: int = Field(description='Сколько записей вернул парсер')
     saved: int = Field(description='Сколько новых сохранили после дедупликации')
+    news_ids: list[str] = Field(default_factory=list)

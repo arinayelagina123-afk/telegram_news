@@ -3,11 +3,11 @@ from datetime import datetime, timedelta, timezone
 
 from telethon import TelegramClient
 from telethon.errors import FloodWaitError, RPCError
-from app.schemas.schemas import NewsItemCreate
+from app.schemas.news import NewsItemCreate
 from app.core.config import settings
 from app.models.models import Source, NewsItem
 from app.telegram.bot import TelegramNotConfigured, make_client
-from app.utils import news_id
+from app.domain.news import news_id
 
 logger = logging.getLogger(__name__)
 
