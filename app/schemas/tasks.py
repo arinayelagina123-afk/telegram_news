@@ -1,7 +1,6 @@
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
-from app.domain.enums import PostStatus, SourceType
-from app.domain.sources import normalize_source_url
 from typing import Any
+
+from pydantic import BaseModel, Field
 
 
 class TaskStarted(BaseModel):
@@ -19,3 +18,7 @@ class FilterSettings(BaseModel):
     keywords: list[str]
     languages: list[str]
     sources: list[str]
+
+
+class PublishRequest(BaseModel):
+    post_ids: list[int] | None = Field(default=None, min_length=1)

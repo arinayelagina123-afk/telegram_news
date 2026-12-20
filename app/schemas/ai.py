@@ -1,20 +1,23 @@
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
-from app.domain.enums import PostStatus, SourceType
-from app.domain.sources import normalize_source_url
-from typing import Any
+from pydantic import BaseModel, Field, model_validator
+
 
 class GenerateRequest(BaseModel):
-    news_id: str = Field(default=None, description='id новости')
-    text: str
+    news_id: str | None = Field(
+        default=None, description="ID новости для генерации и сохранения поста"
+    )
+    text: str | None = Field(
+        default=None, min_length=1, description="Текст для разовой проверки генерации"
+    )
     instruction: str | None = Field(
         default=None,
         max_length=2000,
-        description='Своя формулировака задачи вместо промпта из ТЗ'
+        description="Своя формулировака задачи вместо промпта из ТЗ",
     )
-    @model_validator(mode='after')
+
+    @model_validator(mode="after")
     def _one_source(self) -> "GenerateRequest":
-        if (self.news_id is None) or (self.text is None):
-            raise ValueError('Передайте ровно одно из полей')
+        if (self.news_id is None) == (self.text is None):
+            raise ValueError("Передайте ровно одно из полей: news_id или text")
         return self
 
 

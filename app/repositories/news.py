@@ -1,21 +1,25 @@
 import logging
+
 from redis.asyncio import Redis
-from redis.exceptions import ConnectionError as RedisConnectionError, RedisError
+from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
-from app.schemas.news import NewsItemCreate
-from app.models.models import NewsItem, Post
+
 from app.domain.enums import PostStatus
-from app.infrastructure.redis_claims import claim_news, forget_news
 from app.domain.news import content_hash, title_hash
+from app.infrastructure.redis_claims import claim_news, forget_news
+from app.models.models import NewsItem, Post
+from app.schemas.news import NewsItemCreate
 
 logger = logging.getLogger(__name__)
 
-async def _claim_all(redis: Redis | None,
-                     items: list[NewsItemCreate]) -> tuple[list[NewsItemCreate], dict[str, str]]:
+
+async def _claim_all(
+    redis: Redis | None, items: list[NewsItemCreate]
+) -> tuple[list[NewsItemCreate], dict[str, str]]:
     """Занимает записи в Redis; возвращает те, что надо вставлять, и токены блокировок."""
     claims: dict[str, str] = {}
     if redis is None:
@@ -27,7 +31,7 @@ async def _claim_all(redis: Redis | None,
                 claims[item.id] = token
     except RedisError as exc:
         # Без Redis дубли всё равно отсечёт первичный ключ PostgreSQL.
-        logger.warning('Redis недоступен, проверяем дубли в PostgreSQL: %s', exc)
+        logger.warning("Redis недоступен, проверяем дубли в PostgreSQL: %s", exc)
         return items, claims
     return [item for item in items if item.id in claims], claims
 
@@ -39,11 +43,12 @@ async def _release_all(redis: Redis | None, claims: dict[str, str]) -> None:
         try:
             await forget_news(redis, item_id, token)
         except RedisError as exc:
-            logger.warning('Не удалось снять блокировку новости %s: %s', item_id, exc)
+            logger.warning("Не удалось снять блокировку новости %s: %s", item_id, exc)
 
 
-async def save_news_with_ids(session: AsyncSession, redis: Redis | None,
-                             items: list[NewsItemCreate]) -> list[str]:
+async def save_news_with_ids(
+    session: AsyncSession, redis: Redis | None, items: list[NewsItemCreate]
+) -> list[str]:
     """Persist unique items and return IDs that were actually inserted."""
     unique = list({item.id: item for item in items}.values())
     fresh, claims = await _claim_all(redis, unique)
@@ -52,14 +57,16 @@ async def save_news_with_ids(session: AsyncSession, redis: Redis | None,
             return []
         stmt = (
             pg_insert(NewsItem)
-            .values([
-                {
-                    **item.model_dump(),
-                    'title_hash': title_hash(item.title),
-                    'content_hash': content_hash(item.raw_text, item.summary),
-                }
-                for item in fresh
-            ])
+            .values(
+                [
+                    {
+                        **item.model_dump(),
+                        "title_hash": title_hash(item.title),
+                        "content_hash": content_hash(item.raw_text, item.summary),
+                    }
+                    for item in fresh
+                ]
+            )
             .on_conflict_do_nothing()
             .returning(NewsItem.id)
         )
@@ -75,13 +82,16 @@ async def save_news_with_ids(session: AsyncSession, redis: Redis | None,
         await _release_all(redis, claims)
 
 
-async def save_news(session: AsyncSession, redis: Redis | None,
-                    items: list[NewsItemCreate]) -> int:
+async def save_news(
+    session: AsyncSession, redis: Redis | None, items: list[NewsItemCreate]
+) -> int:
     """Save news and return the number of inserted records."""
     return len(await save_news_with_ids(session, redis, items))
-        
-        
-async def _get_new(session: AsyncSession, news_id: str | None = None) -> NewsItem | None:
+
+
+async def _get_new(
+    session: AsyncSession, news_id: str | None = None
+) -> NewsItem | None:
     if news_id:
         existing_post = await session.scalar(
             select(Post).where(Post.news_id == news_id).limit(1)
@@ -103,8 +113,9 @@ async def get_post_by_news_id(session: AsyncSession, news_id: str) -> Post | Non
     return await session.scalar(select(Post).where(Post.news_id == news_id).limit(1))
 
 
-async def list_posts(session: AsyncSession, *, limit: int = 50,
-                     offset: int = 0) -> list[Post]:
+async def list_posts(
+    session: AsyncSession, *, limit: int = 50, offset: int = 0
+) -> list[Post]:
     stmt = (
         select(Post)
         .options(selectinload(Post.news))
@@ -115,10 +126,32 @@ async def list_posts(session: AsyncSession, *, limit: int = 50,
     return list((await session.scalars(stmt)).all())
 
 
-async def save_post(session: AsyncSession, news_id: str, content: str,
-                    status: PostStatus = PostStatus.generated,
-                    published_at=None,
-                    telegram_message_id: int | None = None) -> Post:
+async def list_news(
+    session: AsyncSession,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+    source: str | None = None,
+) -> list[NewsItem]:
+    stmt = (
+        select(NewsItem)
+        .order_by(NewsItem.published_at.desc())
+        .offset(offset)
+        .limit(limit)
+    )
+    if source:
+        stmt = stmt.where(NewsItem.source == source)
+    return list((await session.scalars(stmt)).all())
+
+
+async def save_post(
+    session: AsyncSession,
+    news_id: str,
+    content: str,
+    status: PostStatus = PostStatus.generated,
+    published_at=None,
+    telegram_message_id: int | None = None,
+) -> Post:
     post = Post(
         news_id=news_id,
         content=content,

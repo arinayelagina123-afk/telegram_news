@@ -1,8 +1,4 @@
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
-from app.domain.enums import PostStatus, SourceType
-from app.domain.sources import normalize_source_url
-from typing import Any
-
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class KeywordCreate(BaseModel):

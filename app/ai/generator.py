@@ -32,12 +32,14 @@ def build_prompt(news: NewsItemCreate, instruction: str | None = None) -> str:
 
 
 async def clean_text(text: str) -> str:
-    text = re.sub(r'(?m)^#{1,6}\s*', '', text)
-    text = text.replace('```', '').replace('**', '')
+    text = re.sub(r"(?m)^#{1,6}\s*", "", text)
+    text = text.replace("```", "").replace("**", "")
     return text.strip()
 
 
-async def generate_post(news: NewsItemCreate, instruction: str | None = None) -> AICompletion:
+async def generate_post(
+    news: NewsItemCreate, instruction: str | None = None
+) -> AICompletion:
     result = await complete(SYSTEM_PROMPT, build_prompt(news, instruction))
     result.text = await clean_text(result.text)
     return result
