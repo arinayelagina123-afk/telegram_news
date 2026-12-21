@@ -223,12 +223,12 @@ class ExtraRouteTests(unittest.IsolatedAsyncioTestCase):
         async_result = Mock(id="pipeline-task-id")
 
         with patch(
-            "app.celery_tasks.celery.run_pipeline_task.apply_async",
+            "app.celery_tasks.celery.dispatch_pipeline",
             return_value=async_result,
-        ) as apply_async:
+        ) as dispatch:
             result = await extra.pipeline_run()
 
-        apply_async.assert_called_once_with()
+        dispatch.assert_called_once_with()
         self.assertEqual(result.task_id, "pipeline-task-id")
 
     async def test_task_status_success(self):

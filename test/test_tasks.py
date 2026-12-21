@@ -157,7 +157,7 @@ class PipelineDispatchTests(unittest.TestCase):
         self.assertEqual(result, {"queued": 0, "news_ids": []})
         task_group.assert_not_called()
 
-    def test_pipeline_chords_collectors_before_dispatch(self):
+    def test_dispatch_pipeline_chords_collectors_before_dispatch(self):
         header = Mock(name="collection-header")
         async_result = Mock(id="chord-result-id")
         chord_factory = Mock(
@@ -168,12 +168,20 @@ class PipelineDispatchTests(unittest.TestCase):
             patch.object(celery_tasks, "group", return_value=header),
             patch.object(celery_tasks, "chord", chord_factory),
         ):
-            result_id = celery_tasks.run_pipeline_task.run()
+            result = celery_tasks.dispatch_pipeline()
 
-        self.assertEqual(result_id, "chord-result-id")
+        self.assertEqual(result, async_result)
         chord_factory.assert_called_once_with(
             header, celery_tasks.enqueue_collected_news.s()
         )
+
+    def test_scheduled_pipeline_returns_collection_result_id(self):
+        async_result = Mock(id="chord-result-id")
+
+        with patch.object(celery_tasks, "dispatch_pipeline", return_value=async_result):
+            result_id = celery_tasks.run_pipeline_task.run()
+
+        self.assertEqual(result_id, "chord-result-id")
 
 
 class RunAsyncTests(unittest.TestCase):

@@ -98,6 +98,35 @@ class SiteParserTests(unittest.TestCase):
         self.assertEqual(items[0].summary, "Summary")
         self.assertEqual(items[0].published_at.utcoffset().total_seconds(), 10800)
 
+    def test_html_site_fetches_article_body_when_listing_has_no_summary(self):
+        page = response(
+            "https://example.test/news",
+            b"""<html><body>
+            <article><h2><a href="/one">First</a></h2></article>
+            </body></html>""",
+            "text/html",
+        )
+        article = response(
+            "https://example.test/one",
+            b"""<html><body><nav>Menu</nav><article>
+            <p>First paragraph of the article.</p>
+            <p>Second paragraph with details.</p>
+            </article><footer>Footer</footer></body></html>""",
+            "text/html",
+        )
+
+        with patch(
+            "app.news_parser.sites.fetch", side_effect=[page, article]
+        ) as fetch:
+            items = asyncio.run(parse_site(self.source))
+
+        self.assertEqual(
+            items[0].summary,
+            "First paragraph of the article.\n\nSecond paragraph with details.",
+        )
+        self.assertIsNone(items[0].raw_text)
+        self.assertEqual(fetch.call_args_list[1].args[0], "https://example.test/one")
+
     def test_site_discovers_linked_feed(self):
         page = response(
             "https://example.test/news",
@@ -139,12 +168,18 @@ class SiteParserTests(unittest.TestCase):
             </head><body><article><h2><a href="/html">HTML</a></h2></article></body></html>""",
             "text/html",
         )
+        article = response(
+            "https://example.test/html",
+            b"<html><article><p>Article body</p></article></html>",
+            "text/html",
+        )
         with patch(
             "app.news_parser.sites.fetch",
-            side_effect=[page, SiteParseException("offline")],
+            side_effect=[page, SiteParseException("offline"), article],
         ):
             items = asyncio.run(parse_site(self.source))
         self.assertEqual([item.title for item in items], ["HTML"])
+        self.assertEqual(items[0].summary, "Article body")
 
 
 if __name__ == "__main__":

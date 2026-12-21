@@ -212,9 +212,14 @@ def publish_posts_task(
         raise self.retry(exc=exc, countdown=exc.seconds + 5)
 
 
+def dispatch_pipeline():
+    """Queue collection and return the result tracking the collection chord."""
+    collection_tasks = group(collect_sites_task.s(), collect_channels_task.s())
+    return chord(collection_tasks, enqueue_collected_news.s()).apply_async()
+
+
 @celery_app.task(name="run-pipeline")
 def run_pipeline_task() -> str:
-    """Collect sites and Telegram channels, then generate and publish new items."""
-    collection_tasks = group(collect_sites_task.s(), collect_channels_task.s())
-    result = chord(collection_tasks, enqueue_collected_news.s()).apply_async()
+    """Schedule collection for Celery Beat and return its result ID."""
+    result = dispatch_pipeline()
     return result.id

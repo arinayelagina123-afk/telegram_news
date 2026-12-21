@@ -2,7 +2,7 @@ import logging
 
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -76,6 +76,27 @@ async def save_news_with_ids(
         except BaseException:
             await session.rollback()
             raise
+        inserted_ids = set(inserted)
+        for item in fresh:
+            if item.id in inserted_ids or not item.summary:
+                continue
+            item_content_hash = content_hash(item.raw_text, item.summary)
+            duplicate_content = await session.scalar(
+                select(NewsItem.id).where(
+                    NewsItem.content_hash == item_content_hash,
+                    NewsItem.id != item.id,
+                )
+            )
+            if duplicate_content is not None:
+                continue
+            update_stmt = (
+                update(NewsItem)
+                .where(NewsItem.id == item.id, NewsItem.summary == "")
+                .values(summary=item.summary, content_hash=item_content_hash)
+            )
+            result = await session.execute(update_stmt)
+            if result.rowcount:
+                await session.commit()
         return list(inserted)
     finally:
         # После коммита дубли отсекает PostgreSQL, держать блокировки до TTL незачем.

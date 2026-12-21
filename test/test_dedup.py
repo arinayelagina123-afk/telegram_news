@@ -126,6 +126,22 @@ class RedisClaimTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("title_hash", str(statement))
         self.assertIn("content_hash", str(statement))
 
+    async def test_save_backfills_existing_news_with_new_summary(self):
+        session = db_session([])
+        session.scalar.return_value = None
+        session.execute.return_value = Mock(rowcount=1)
+        enriched = item("site:one")
+        enriched.summary = "Fetched article text"
+
+        inserted_ids = await save_news_with_ids(session, None, [enriched])
+
+        self.assertEqual(inserted_ids, [])
+        session.execute.assert_awaited_once()
+        update_statement = session.execute.await_args.args[0]
+        self.assertIn("UPDATE news_items", str(update_statement))
+        self.assertIn("Fetched article text", update_statement.compile().params.values())
+        self.assertEqual(session.commit.await_count, 2)
+
     async def test_save_skips_items_claimed_by_another_worker(self):
         redis = FakeRedis()
         redis.values["news:claim:site:one"] = "other-worker"

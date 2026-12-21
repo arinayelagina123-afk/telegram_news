@@ -186,6 +186,47 @@ def parse_html(
     return items
 
 
+def _article_text(content: bytes, encoding: str | None = None) -> str:
+    soup = BeautifulSoup(content, "html.parser", from_encoding=encoding)
+    for element in soup(
+        ["script", "style", "noscript", "nav", "header", "footer", "aside", "form"]
+    ):
+        element.decompose()
+
+    content_root = (
+        soup.select_one('[itemprop="articleBody"]')
+        or soup.find("article")
+        or soup.find("main")
+        or soup.body
+        or soup
+    )
+    paragraphs = [
+        paragraph.get_text(" ", strip=True)
+        for paragraph in content_root.find_all("p")
+        if paragraph.get_text(" ", strip=True)
+    ]
+    text = "\n\n".join(paragraphs)
+    if not text:
+        text = content_root.get_text(" ", strip=True)
+    return text[:SUMMARY_LIMIT]
+
+
+def _enrich_html_items(
+    items: list[NewsItemCreate], source_url: str
+) -> list[NewsItemCreate]:
+    source_host = urlsplit(source_url).hostname
+    for item in items:
+        if item.summary or not item.url or urlsplit(item.url).hostname != source_host:
+            continue
+        try:
+            response = fetch(item.url)
+        except SiteParseException as exc:
+            logger.warning("Не удалось загрузить статью %s: %s", item.url, exc)
+            continue
+        item.summary = _article_text(response.content, response.encoding)
+    return items
+
+
 def _linked_feeds(
     content: bytes, base_url: str, encoding: str | None = None
 ) -> list[str]:
@@ -226,6 +267,7 @@ def _parse_site_sync(source: Source) -> list[NewsItemCreate]:
             items = parse_html(
                 response.content, source, response.url, response.encoding
             )
+            items = _enrich_html_items(items[: settings.parse_limit], source.url)
 
     since = datetime.now(UTC) - timedelta(hours=settings.parse_since_hours)
     return [item for item in items if item.published_at >= since][

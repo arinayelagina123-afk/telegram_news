@@ -105,7 +105,7 @@ class ApiIntegrationTests(unittest.TestCase):
         async_result = Mock(id="pipeline-http-id")
 
         with patch(
-            "app.celery_tasks.celery.run_pipeline_task.apply_async",
+            "app.celery_tasks.celery.dispatch_pipeline",
             return_value=async_result,
         ):
             response = self.client.post("/api/v1/pipeline-run")

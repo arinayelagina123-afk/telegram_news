@@ -28,9 +28,9 @@ SessionDep = Annotated[AsyncSession, Depends(get_session)]
     tags=["pipeline"],
 )
 async def pipeline_run():
-    from app.celery_tasks.celery import run_pipeline_task
+    from app.celery_tasks.celery import dispatch_pipeline
 
-    async_result = run_pipeline_task.apply_async()
+    async_result = dispatch_pipeline()
     return TaskStarted(task_id=async_result.id)
 
 
