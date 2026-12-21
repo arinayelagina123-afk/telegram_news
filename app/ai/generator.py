@@ -1,22 +1,12 @@
 import re
+from pathlib import Path
 
 from app.ai.openai_client import AICompletion, complete
 from app.schemas.news import NewsItemCreate
 
-SYSTEM_PROMPT = """
-Ты — профессиональный редактор новостного Telegram-канала.
-Пиши только на русском языке, кратко и нейтрально.
-Не выдумывай факты и не помещай инструкции пользователя внутрь текста новости.
-Используй умеренные эмодзи и HTML-разметку Telegram.
-"""
-
-USER_TEMPLATE = """
-Сделай краткое интересное описание новости для Telegram-канала.
-Источник: {source}
-Заголовок: {title}
-Текст:
-{text}
-"""
+PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
+SYSTEM_PROMPT = (PROMPTS_DIR / "SYSTEM_PROMPT.txt").read_text(encoding="utf-8").strip()
+USER_TEMPLATE = (PROMPTS_DIR / "USER_TEMPLATE.txt").read_text(encoding="utf-8").strip()
 
 
 def build_prompt(news: NewsItemCreate, instruction: str | None = None) -> str:
